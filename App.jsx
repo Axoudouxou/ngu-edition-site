@@ -40,7 +40,9 @@ import AdminOnOrder from '@/admin/OnOrder';
 import AdminSettings from '@/admin/Settings';
 import AuthorLogin from '@/pages/AuthorLogin';
 import AuthorVerify from '@/pages/AuthorVerify';
-import AuthorDashboard from '@/pages/AuthorDashboard';
+import AuthorLink from '@/pages/AuthorLink';
+import AuthorSetPassword from '@/pages/AuthorSetPassword';
+import AuthorSpace from '@/pages/AuthorSpace';
 
 function App() {
   return (
@@ -71,7 +73,11 @@ function App() {
               <Route path="*" element={<PageNotFound />} />
               <Route path="/auteur" element={<AuthorLogin />} />
               <Route path="/auteur/connexion" element={<AuthorVerify />} />
-              <Route path="/auteur/tableau-de-bord" element={<AuthorDashboard />} />
+              <Route path="/auteur/lien" element={<AuthorLink />} />
+              <Route path="/auteur/mot-de-passe" element={<AuthorSetPassword />} />
+              <Route path="/auteur/espace" element={<AuthorSpace />} />
+              <Route path="/auteur/espace/:section" element={<AuthorSpace />} />
+              <Route path="/auteur/tableau-de-bord" element={<Navigate to="/auteur/espace" replace />} />
             </Route>
             <Route path="/admin/login" element={<AdminLogin />} />
             <Route path="/admin" element={<AdminLayout />}>

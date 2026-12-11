@@ -85,8 +85,36 @@ def init_tables(get_db):
             used INTEGER NOT NULL DEFAULT 0,
             created_at REAL NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS author_login_fails (
+            email TEXT NOT NULL,
+            t REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS author_order_status (
+            reference TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS stock_baseline (
+            format_id TEXT PRIMARY KEY,
+            since REAL NOT NULL
+        );
         """
     )
+    # Colonnes ajoutées pour l'espace auteur (ignorées si elles existent déjà)
+    for table, column, ddl in (
+        ("authors", "password_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("authors", "last_login_at", "REAL"),
+        ("authors", "contract_status", "TEXT NOT NULL DEFAULT 'a_signer'"),
+        ("authors", "contract_signed_at", "TEXT NOT NULL DEFAULT ''"),
+        ("authors", "contract_url", "TEXT NOT NULL DEFAULT ''"),
+        ("authors", "fee_paid", "INTEGER NOT NULL DEFAULT 0"),
+        ("authors", "fee_paid_at", "TEXT NOT NULL DEFAULT ''"),
+        ("author_login_tokens", "purpose", "TEXT NOT NULL DEFAULT 'first'"),
+    ):
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        except Exception:
+            pass
     conn.commit()
     conn.close()
 
@@ -200,16 +228,53 @@ def read_author_session(token):
         return None
 
 
+SET_TOKEN_TTL = 30 * 60
+
+
+def make_set_token(author_id):
+    """Jeton court délivré avec un lien de première connexion ou de réinitialisation :
+    il permet de choisir un mot de passe sans connaître l'ancien."""
+    expiry = int(time.time()) + SET_TOKEN_TTL
+    payload = f"authorset:{author_id}:{expiry}"
+    sig = hmac.new(_secret(), payload.encode(), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}:{sig}".encode()).decode()
+
+
+def read_set_token(token):
+    try:
+        raw = base64.urlsafe_b64decode(token.encode()).decode()
+        prefix, author_id, expiry, sig = raw.split(":")
+        if prefix != "authorset":
+            return None
+        payload = f"{prefix}:{author_id}:{expiry}"
+        expected = hmac.new(_secret(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected) or int(time.time()) >= int(expiry):
+            return None
+        return int(author_id)
+    except Exception:
+        return None
+
+
 # ─────────────────────────────────────────────────────────
 #  Email du lien de connexion
 # ─────────────────────────────────────────────────────────
 
-def send_login_email(to_email, name, link):
+def send_login_email(to_email, name, link, purpose="first"):
     try:
         import resend
 
         safe_name = html.escape(name)
         safe_link = html.escape(link, quote=True)
+        if purpose == "reset":
+            intro = ("Voici votre lien pour choisir un nouveau mot de passe de votre espace auteur NGU. "
+                     "Il ne fonctionne qu'une fois et reste valable 15 minutes.")
+            intro_text = "Voici votre lien pour choisir un nouveau mot de passe de votre espace auteur NGU :"
+            subject = "Choisissez votre nouveau mot de passe NGU"
+        else:
+            intro = ("Voici votre lien pour accéder à votre espace auteur NGU et choisir votre mot de passe. "
+                     "Il ne fonctionne qu'une fois et reste valable 15 minutes.")
+            intro_text = "Voici votre lien pour accéder à votre espace auteur NGU :"
+            subject = "Votre lien de connexion NGU"
         html_body = (
             '<div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; '
             'padding: 32px 24px; background-color: #E6E2DA; color: #2A3B19;">'
@@ -217,8 +282,7 @@ def send_login_email(to_email, name, link):
             '<img src="https://nguedition.com/logo.jpg" alt="NGU" '
             'style="width: 56px; height: 56px; border-radius: 8px;" /></div>'
             f'<p style="font-size: 15px; line-height: 1.6;">Bonjour {safe_name},</p>'
-            '<p style="font-size: 15px; line-height: 1.6;">Voici votre lien pour accéder à votre '
-            'espace auteur NGU. Il ne fonctionne qu\'une fois et reste valable 15 minutes.</p>'
+            f'<p style="font-size: 15px; line-height: 1.6;">{intro}</p>'
             '<div style="text-align: center; margin: 28px 0;">'
             f'<a href="{safe_link}" style="background-color: #C9A15A; color: #2A3B19; '
             'text-decoration: none; padding: 14px 32px; border-radius: 999px; font-weight: bold; '
@@ -229,7 +293,7 @@ def send_login_email(to_email, name, link):
         )
         text_body = (
             f"Bonjour {name},\n\n"
-            "Voici votre lien pour accéder à votre espace auteur NGU :\n"
+            f"{intro_text}\n"
             f"{link}\n\n"
             "Il ne fonctionne qu'une fois et reste valable 15 minutes. "
             "Si vous n'avez rien demandé, ignorez simplement ce message.\n\n"
@@ -238,7 +302,7 @@ def send_login_email(to_email, name, link):
         resend.Emails.send({
             "from": FROM_ADDRESS,
             "to": [to_email],
-            "subject": "Votre lien de connexion NGU",
+            "subject": subject,
             "html": html_body,
             "text": text_body,
         })
@@ -284,6 +348,7 @@ def register_author_routes(app, get_db, require_admin):
     @app.route("/api/author/request-login", methods=["POST"])
     def ngu_author_request_login():
         email = ((request.json or {}).get("email") or "").strip().lower()
+        purpose = "reset" if (request.json or {}).get("purpose") == "reset" else "first"
         if email and "@" in email:
             conn = get_db()
             author = conn.execute(
@@ -298,14 +363,14 @@ def register_author_routes(app, get_db, require_admin):
                     token = secrets.token_urlsafe(32)
                     conn.execute(
                         """INSERT INTO author_login_tokens
-                           (token_hash, author_id, expires_at, created_at) VALUES (?, ?, ?, ?)""",
+                           (token_hash, author_id, expires_at, created_at, purpose) VALUES (?, ?, ?, ?, ?)""",
                         (hashlib.sha256(token.encode()).hexdigest(), author["id"],
-                         time.time() + LOGIN_TOKEN_TTL, time.time()),
+                         time.time() + LOGIN_TOKEN_TTL, time.time(), purpose),
                     )
                     conn.commit()
                     threading.Thread(
                         target=send_login_email,
-                        args=(author["email"], author["name"], LOGIN_LINK_BASE + token),
+                        args=(author["email"], author["name"], LOGIN_LINK_BASE + token, purpose),
                         daemon=True,
                     ).start()
             conn.close()
@@ -320,7 +385,7 @@ def register_author_routes(app, get_db, require_admin):
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         conn = get_db()
         row = conn.execute(
-            """SELECT t.author_id, a.name FROM author_login_tokens t
+            """SELECT t.author_id, t.purpose, a.name, a.password_hash FROM author_login_tokens t
                JOIN authors a ON a.id = t.author_id
                WHERE t.token_hash = ? AND t.used = 0 AND t.expires_at > ? AND a.active = 1""",
             (token_hash, time.time()),
@@ -332,11 +397,21 @@ def register_author_routes(app, get_db, require_admin):
             "UPDATE author_login_tokens SET used = 1 WHERE token_hash = ? AND used = 0",
             (token_hash,),
         )
+        if cur.rowcount == 1:
+            conn.execute("UPDATE authors SET last_login_at = ? WHERE id = ?", (time.time(), row["author_id"]))
         conn.commit()
         conn.close()
         if cur.rowcount != 1:
             return jsonify({"error": "invalid"}), 400
-        return jsonify({"token": make_author_session(row["author_id"]), "name": row["name"]})
+        needs_password = (row["purpose"] == "reset") or not row["password_hash"]
+        out = {
+            "token": make_author_session(row["author_id"]),
+            "name": row["name"],
+            "needs_password": bool(needs_password),
+        }
+        if needs_password:
+            out["set_token"] = make_set_token(row["author_id"])
+        return jsonify(out)
 
     @app.route("/api/author/dashboard", methods=["GET"])
     @require_author
@@ -475,6 +550,13 @@ def register_author_routes(app, get_db, require_admin):
         email = (data.get("email") or row["email"]).strip().lower()
         phone = data.get("payout_phone", row["payout_phone"])
         active = int(bool(data.get("active", row["active"])))
+        contract_status = data.get("contract_status", row["contract_status"])
+        if contract_status not in ("a_signer", "signe"):
+            contract_status = row["contract_status"]
+        contract_signed_at = str(data.get("contract_signed_at", row["contract_signed_at"]) or "")[:20]
+        contract_url = str(data.get("contract_url", row["contract_url"]) or "").strip()[:500]
+        fee_paid = int(bool(data.get("fee_paid", row["fee_paid"])))
+        fee_paid_at = str(data.get("fee_paid_at", row["fee_paid_at"]) or "")[:20]
         rate = row["commission_rate"]
         if "commission_percent" in data:
             try:
@@ -485,8 +567,10 @@ def register_author_routes(app, get_db, require_admin):
         try:
             conn.execute(
                 """UPDATE authors SET name = ?, email = ?, payout_phone = ?,
-                   commission_rate = ?, active = ? WHERE id = ?""",
-                (name, email, (phone or "").strip(), rate, active, author_id),
+                   commission_rate = ?, active = ?, contract_status = ?, contract_signed_at = ?,
+                   contract_url = ?, fee_paid = ?, fee_paid_at = ? WHERE id = ?""",
+                (name, email, (phone or "").strip(), rate, active, contract_status,
+                 contract_signed_at, contract_url, fee_paid, fee_paid_at, author_id),
             )
             conn.commit()
         except Exception:
@@ -678,6 +762,11 @@ def register_author_routes(app, get_db, require_admin):
         return jsonify({"status": "ok"})
 
     # ── Modules complémentaires (chargés s'ils sont présents) ─────
+    try:
+        import author_space
+        author_space.register(app, get_db, require_admin, require_author, sync_sales)
+    except Exception as e:
+        print(f"Module author_space non chargé : {e}")
     try:
         import admin_api
         admin_api.register(app, get_db, require_admin)

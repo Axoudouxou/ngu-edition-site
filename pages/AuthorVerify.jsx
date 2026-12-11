@@ -15,7 +15,7 @@ export default function AuthorVerify() {
     const token = params.get('token');
     if (!token) { setFailed(true); return; }
     verifyAuthorToken(token)
-      .then(() => navigate('/auteur/tableau-de-bord', { replace: true }))
+      .then((d) => navigate(d.needs_password ? '/auteur/mot-de-passe' : '/auteur/espace', { replace: true }))
       .catch(() => setFailed(true));
   }, [params, navigate]);
 
