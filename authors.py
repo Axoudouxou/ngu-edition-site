@@ -102,7 +102,7 @@ def split_amount(gross, rate):
 
 
 def sync_sales(conn):
-    """Enregistre les nouvelles ventes d'ebook payées des livres d'auteurs.
+    """Enregistre les nouvelles ventes payées (ebook et livre physique) des livres d'auteurs.
 
     Le taux appliqué est figé au moment où la vente est enregistrée ici, donc
     modifier le taux d'un auteur plus tard ne change pas ses ventes passées.
@@ -117,7 +117,7 @@ def sync_sales(conn):
         JOIN author_books ab ON ab.book_id = o.book_id
         JOIN authors a ON a.id = ab.author_id
         WHERE o.status = 'paid'
-          AND o.format_id LIKE '%ebook%'
+          AND (o.format_id LIKE '%ebook%' OR o.format_id LIKE '%physique%')
           AND o.format_id NOT LIKE '%,%'
           AND CAST(o.updated_at AS REAL) >= ab.assigned_at
           AND NOT EXISTS (SELECT 1 FROM author_sales s WHERE s.reference = o.reference)
