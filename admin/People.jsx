@@ -8,6 +8,9 @@ import { api, fcfa, fmtDate, today } from './api';
 
 function AuthorDetail({ authorId, allBooks, onChanged }) {
   const [d, setD] = useState(null);
+  const [sp, setSp] = useState(null);
+  const [ext, setExt] = useState(null);
+  const [info, setInfo] = useState('');
   const [form, setForm] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -17,6 +20,9 @@ function AuthorDetail({ authorId, allBooks, onChanged }) {
   const load = useCallback(async () => {
     const data = await api(`/api/admin/authors/${authorId}`);
     setD(data);
+    const space = await api(`/api/admin/authors/${authorId}/space`);
+    setSp(space);
+    setExt({ contract_status: space.contract.status, contract_signed_at: space.contract.signed_at, contract_url: space.contract.url, fee_paid: space.fee.paid, fee_paid_at: space.fee.paid_at });
     setForm({ name: data.author.name, email: data.author.email, payout_phone: data.author.payout_phone, commission_percent: data.author.commission_percent });
   }, [authorId]);
   useEffect(() => { load().catch((e) => setError(e.message)); }, [load]);
@@ -27,7 +33,7 @@ function AuthorDetail({ authorId, allBooks, onChanged }) {
     try { await fn(); await load(); onChanged(); } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
 
-  if (!d || !form) return error ? <ErrorNote>{error}</ErrorNote> : <Spinner />;
+  if (!d || !form || !sp || !ext) return error ? <ErrorNote>{error}</ErrorNote> : <Spinner />;
   const assigned = d.books.map((b) => b.book_id);
   const available = allBooks.filter((b) => !assigned.includes(b.id));
   const base = `/api/admin/authors/${authorId}`;
@@ -40,6 +46,67 @@ function AuthorDetail({ authorId, allBooks, onChanged }) {
           <div key={l} className="bg-white py-3"><p className="text-[10px] uppercase tracking-[0.1em] text-[#7B8478]">{l}</p><p className="font-editorial text-xl text-[#20392D]">{fcfa(v)}</p></div>
         ))}
       </div>
+
+      <Section title="Compte">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <Badge tone={{ actif: 'green', sans_mot_de_passe: 'ochre', invite: 'ochre', desactive: 'grey' }[sp.account.status]}>
+            {{ actif: 'Compte actif', sans_mot_de_passe: 'Mot de passe à choisir', invite: 'Jamais connecté', desactive: 'Accès désactivé' }[sp.account.status]}
+          </Badge>
+          <span className="text-[#7B8478]">Dernière connexion : {sp.account.last_login ? fmtDate(sp.account.last_login) : 'jamais'}</span>
+        </div>
+        <div className="flex flex-wrap gap-3 mt-3">
+          <button className={btn.ghost} disabled={busy || !d.author.active} onClick={() => run(async () => { await api(`${base}/send-link`, { method: 'POST' }); setInfo('Lien de première connexion envoyé.'); })}>Renvoyer le lien de connexion</button>
+          <button className={btn.ghost} disabled={busy || !d.author.active} onClick={() => { if (confirm('Réinitialiser le mot de passe ? Un lien est envoyé à l\'auteur pour en choisir un nouveau.')) run(async () => { await api(`${base}/reset-password`, { method: 'POST' }); setInfo('Mot de passe réinitialisé, lien envoyé.'); }); }}>Réinitialiser le mot de passe</button>
+        </div>
+        {info && <p className="text-sm text-[#2E6B4A] mt-2">{info}</p>}
+      </Section>
+
+      <Section title="Contrat et frais de mise en ligne">
+        <div className="grid sm:grid-cols-2 gap-3">
+          <Field label="Contrat">
+            <select className={inputCls} value={ext.contract_status} onChange={(e) => setExt({ ...ext, contract_status: e.target.value })}>
+              <option value="a_signer">À signer</option><option value="signe">Signé</option>
+            </select>
+          </Field>
+          <Field label="Date de signature"><input type="date" className={inputCls} value={ext.contract_signed_at} onChange={(e) => setExt({ ...ext, contract_signed_at: e.target.value })} /></Field>
+          <Field label="Lien du contrat signé (PDF)"><input className={inputCls} value={ext.contract_url} onChange={(e) => setExt({ ...ext, contract_url: e.target.value })} placeholder="https://" /></Field>
+          <Field label={`Frais de mise en ligne (${fcfa(sp.fee.amount)})`}>
+            <select className={inputCls} value={ext.fee_paid ? '1' : '0'} onChange={(e) => setExt({ ...ext, fee_paid: e.target.value === '1' })}>
+              <option value="0">Non payés</option><option value="1">Payés</option>
+            </select>
+          </Field>
+          {ext.fee_paid && <Field label="Date de paiement"><input type="date" className={inputCls} value={ext.fee_paid_at} onChange={(e) => setExt({ ...ext, fee_paid_at: e.target.value })} /></Field>}
+        </div>
+        <button className={`${btn.primary} mt-4`} disabled={busy} onClick={() => run(() => api(base, { method: 'PUT', body: ext }))}>Enregistrer</button>
+      </Section>
+
+      <Section title="Livres et stock papier">
+        <Table head={['Livre', { label: 'Prix ebook', right: true }, { label: 'Prix papier', right: true }, { label: 'Stock restant', right: true }]}>
+          {sp.books.length === 0 && <tr><td colSpan={4}><Empty>Aucun livre rattaché.</Empty></td></tr>}
+          {sp.books.map((b) => (
+            <tr key={b.book_id}>
+              <td className="px-4 py-2.5">{b.title}</td>
+              <td className="px-4 py-2.5 text-right whitespace-nowrap">{b.ebook_price ? fcfa(b.ebook_price) : '—'}</td>
+              <td className="px-4 py-2.5 text-right whitespace-nowrap">{b.physical_price ? fcfa(b.physical_price) : '—'}</td>
+              <td className="px-4 py-2.5 text-right whitespace-nowrap">{!b.physical_price ? '—' : b.stock ? `${b.stock.left} / ${b.stock.quantity}` : 'Non renseigné'}</td>
+            </tr>
+          ))}
+        </Table>
+      </Section>
+
+      <Section title="Commandes de livres papier" hint="L'auteur marque l'envoi ; « Livrée » vient de la page Commandes.">
+        <Table head={['Date', 'Livre', 'Client', { label: 'Montant', right: true }, 'Statut']}>
+          {sp.orders.length === 0 && <tr><td colSpan={5}><Empty>Aucune commande papier.</Empty></td></tr>}
+          {sp.orders.map((o) => (
+            <tr key={o.reference}>
+              <td className="px-4 py-2.5 whitespace-nowrap">{fmtDate(o.date)}</td><td className="px-4 py-2.5">{o.title}</td>
+              <td className="px-4 py-2.5">{o.customer.name || '—'}</td>
+              <td className="px-4 py-2.5 text-right whitespace-nowrap">{fcfa(o.amount)}</td>
+              <td className="px-4 py-2.5"><Badge tone={{ a_preparer: 'ochre', envoyee: 'grey', livree: 'green' }[o.status]}>{{ a_preparer: 'À préparer', envoyee: 'Envoyée', livree: 'Livrée' }[o.status]}</Badge></td>
+            </tr>
+          ))}
+        </Table>
+      </Section>
 
       <Section title="Informations">
         <div className="grid sm:grid-cols-2 gap-3">
@@ -73,7 +140,7 @@ function AuthorDetail({ authorId, allBooks, onChanged }) {
         </div>
       </Section>
 
-      <Section title="Versements">
+      <Section title="Versements" hint={`Prochain versement le ${fmtDate(sp.next_payout.date)} : ${fcfa(sp.next_payout.amount)} (ebook ${fcfa(sp.kinds.ebook.earned)} · papier ${fcfa(sp.kinds.physique.earned)} gagnés au total).`}>
         <div className="grid grid-cols-3 gap-3">
           <Field label="Montant (FCFA)"><input type="number" className={inputCls} value={payout.amount} onChange={(e) => setPayout({ ...payout, amount: e.target.value })} /></Field>
           <Field label="Date"><input type="date" className={inputCls} value={payout.date} onChange={(e) => setPayout({ ...payout, date: e.target.value })} /></Field>

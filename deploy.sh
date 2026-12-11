@@ -5,8 +5,8 @@ BASE="https://raw.githubusercontent.com/Axoudouxou/ngu-edition-site/main"
 T=$(date +%s)
 APP=/opt/ngu-payment-server
 WEB=/var/www/nguedition
-JS="index-CwEE_3Ik.js"
-CSS="index-BYWWVf7Q.css"
+JS="index-BSaFkNp1.js"
+CSS="index-CDsWuFdv.css"
 
 get() {   # $1 = chemin sur GitHub, $2 = destination
   curl -fsS -o "$2" "$BASE/$1?nocache=$T" || { echo "ÉCHEC : $1 est introuvable sur GitHub (les fichiers ont-ils été envoyés, puis « Commit » ?)"; exit 1; }
@@ -17,8 +17,8 @@ cd "$APP"
 cp orders.db "orders.db.avant-$(date +%Y%m%d-%H%M)"
 
 echo "== 2/4 Serveur"
-for f in authors.py admin_api.py submissions.py catalog.py; do get "$f" "$f"; done
-wc -c authors.py admin_api.py submissions.py catalog.py
+for f in authors.py author_space.py admin_api.py submissions.py catalog.py; do get "$f" "$f"; done
+wc -c authors.py author_space.py admin_api.py submissions.py catalog.py
 ./venv/bin/python3 -c "import app; print('chargement OK')" > /tmp/ngu-load.txt 2>&1 || true
 cat /tmp/ngu-load.txt
 if ! grep -q "chargement OK" /tmp/ngu-load.txt || grep -q "non chargé" /tmp/ngu-load.txt; then
